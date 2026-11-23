@@ -539,7 +539,7 @@
     .ms-overview{display:flex;flex-direction:column;align-items:stretch;}
     .ms-ov-general .ms-hero{flex-direction:column;align-items:center;}
     .ms-ov-main,.ms-ov-side,.ms-ov-cardrow{display:contents;}
-    .ms-ov-card{order:1;} .ms-ov-budget{order:3;} .ms-ov-today{order:4;} .ms-ov-ops{order:5;} .ms-ov-general{order:6;} .ms-ov-recurring{order:7;}
+    .ms-ov-card{order:1;} .ms-ov-budget{order:3;} .ms-ov-today{order:4;} .ms-ov-general{order:5;} .ms-ov-ops{order:6;} .ms-ov-recurring{order:7;}
     .ms-ov-card .ms-balance-card{max-width:440px;height:auto;aspect-ratio:auto;}
   }
   @media (max-width:760px){

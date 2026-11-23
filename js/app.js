@@ -2158,8 +2158,8 @@ function resultsPanel(){
 
   if(tab==='overview'){
 
-    // left: bank card + "how much per day" side by side, "Сьогодні / Вчора" and "Всі операції" under them;
-    // right: spending by category ("Загальна картина") and "Регулярні платежі".
+    // left: bank card + "how much per day" side by side, spending by category and "Всі операції" under them;
+    // right: "Сьогодні / Вчора" and "Регулярні платежі".
     // The period picker sits to the right of the page heading.
     // On a phone it's one column in that same order: left column first, then the right one.
     const panelRecurring = buildRecurringPaymentsPanel();
@@ -2178,14 +2178,14 @@ function resultsPanel(){
     cardRow.appendChild(panelBalance);
     cardRow.appendChild(panelDailyBudget);
     main.appendChild(cardRow);
-    main.appendChild(panelToday);
+    main.appendChild(panel1);
     panel2.classList.add('ms-ov-ops'); // "Всі операції" of the chosen period (+ manual entry)
     main.appendChild(panel2);
     const side = document.createElement('div');
     side.className = 'ms-ov-side';
     const heroSlot = document.getElementById('ms-hero-slot');
     if(heroSlot) heroSlot.appendChild(panelRange); else side.appendChild(panelRange);
-    side.appendChild(panel1);
+    side.appendChild(panelToday);
     if(!panelRecurring.hidden) side.appendChild(panelRecurring);
     overview.appendChild(main);
     overview.appendChild(side);
