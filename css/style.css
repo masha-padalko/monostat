@@ -688,3 +688,14 @@
   .ms-txlogo{overflow:hidden;background:none;}
   .ms-txlogo img{width:100%;height:100%;object-fit:cover;display:block;}
   .ms-shop-logo{width:18px;height:18px;border-radius:50%;display:block;margin:0 auto;}
+  /* black card: the balance is hidden — a blurred placeholder of FIXED length (so the number of
+     digits can't be guessed); the real amount on hover/focus, or after a tap on a phone */
+  .ms-bc-secret{cursor:pointer;outline:none;border-radius:8px;}
+  .ms-bc-secret:focus-visible{outline:2px solid #e8c46a;outline-offset:4px;}
+  .ms-bc-secret .ms-bc-real{display:none;}
+  .ms-bc-secret .ms-bc-mask{display:inline-block;filter:blur(9px);opacity:.9;user-select:none;}
+  .ms-bc-secret .ms-bc-eur .ms-bc-mask{filter:blur(5px);}
+  .ms-bc-secret:hover .ms-bc-real,.ms-bc-secret:focus-visible .ms-bc-real,.ms-bc-secret.is-shown .ms-bc-real{display:inline;}
+  .ms-bc-secret:hover .ms-bc-mask,.ms-bc-secret:focus-visible .ms-bc-mask,.ms-bc-secret.is-shown .ms-bc-mask{display:none;}
+  @media (hover:none){ .ms-bc-secret:hover .ms-bc-real{display:none;} .ms-bc-secret:hover .ms-bc-mask{display:inline-block;}
+    .ms-bc-secret.is-shown .ms-bc-real{display:inline;} .ms-bc-secret.is-shown .ms-bc-mask{display:none;} }

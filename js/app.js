@@ -2448,14 +2448,23 @@ function buildBalancePanel(){
       </div>
       <div class="ms-bc-bottom">
         <div class="ms-bc-bottom-main">
-          <div class="ms-bc-amount">${fmt(acc.balance/100)} ${curSym()}</div>
-          ${acc.currency!==978 ? `<p class="ms-bc-eur">${fmtEur(acc.balance/100, acc.currency).trim()}</p>` : ''}
+          <div class="ms-bc-secret" tabindex="0" role="button" aria-label="Показати баланс" title="Наведи або натисни, щоб побачити баланс">
+            <div class="ms-bc-amount"><span class="ms-bc-real">${fmt(acc.balance/100)} ${curSym()}</span><span class="ms-bc-mask" aria-hidden="true">88 888,88 ${curSym()}</span></div>
+            ${acc.currency!==978 ? `<p class="ms-bc-eur"><span class="ms-bc-real">${fmtEur(acc.balance/100, acc.currency).trim()}</span><span class="ms-bc-mask" aria-hidden="true">(~888,88 €)</span></p>` : ''}
+          </div>
           <p class="ms-bc-sub">${acc.type} · ${acc.pan}</p>
         </div>
         ${cashbackPill}
       </div>
     </div>
   `;
+  // hidden balance: shown on hover/focus, a tap toggles it on a phone
+  const secret = p.querySelector('.ms-bc-secret');
+  if(secret){
+    const toggle = ()=>{ const on = secret.classList.toggle('is-shown'); secret.setAttribute('aria-label', on ? 'Сховати баланс' : 'Показати баланс'); };
+    secret.addEventListener('click', toggle);
+    secret.addEventListener('keydown', e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggle(); } });
+  }
   return p;
 }
 
