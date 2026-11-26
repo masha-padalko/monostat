@@ -3476,7 +3476,7 @@ if(IS_DEMO){ startDemo(); } else initAuth().then(()=>{
     autoStart();
   });
 }).catch(err=>{
-  document.getElementById('app').innerHTML = '<div style="color:#E3AA9C;font-family:monospace;padding:20px;white-space:pre-wrap">Помилка ініціалізації: '+(err&&err.message)+'</div>';
+  document.getElementById('app').innerHTML = '<div style="color:#E3AA9C;font-family:monospace;padding:20px;white-space:pre-wrap">Помилка ініціалізації: '+escapeHtml(err&&err.message)+'</div>';
 });
 render();
 
