@@ -1,7 +1,16 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # MonoStat — правила проекта
 
 Личный дашборд трат на Monobank Open API. 3 пользователя. Приоритеты: **минимализм, простота, скорость**.
 Интерфейс сайта — на украинском.
+
+## Запуск
+- Сборки, линтера и тестов в репозитории нет. Локально: `python3 -m http.server 8765` → `http://localhost:8765/demo.html` (работает без входа). `index.html` требует вход в Supabase.
+- Синтаксис: `node --check js/app.js`.
+- `TODO.md` — задачи (на украинском); выполненные отмечать `[x]` с датой.
 
 ## Общение
 - Отвечать по-русски, простыми словами; владелица — frontend-разработчица (сильна в HTML/CSS, JS средний уровень).
@@ -16,6 +25,9 @@
 ## Архитектура
 - Vanilla HTML/CSS/JS, без сборки и зависимостей (кроме `supabase-js` с CDN). Внешние скрипты — только с точной версией (`@2.119.0`, не `@2`).
 - `js/app.js` — один IIFE, единый объект `state`, `render()` перестраивает `#app`; мелкие обновления (строка обновления, поиск) — точечно в DOM без `render()`, чтобы не терять фокус.
+- `js/app.js` (~3500 строк) разбит заголовками `// ---------- … ----------` (state, Supabase, period, API, instant start, rendering, history/CSV, search, theme, init) — искать по ним, а не читать целиком.
+- Запуск (`init` в конце `app.js`): демо → `startDemo()`; иначе `initAuth()` → `loadPersisted()` → `applyPeriod()` → `autoStart()`. Мгновенный старт — из снимка карт (`monostat_ms_accounts`, localStorage) и кэша операций, затем `refreshInBackground()` догружает свежее. Поток данных: `state.txCache` → `ingestTransactions()` → `state.txs` → `render()`.
+- Пометки на операциях (заметка, категория, поездка, доля…) хранятся по `txKey(t)` в картах из `TX_MARK_MAPS`; при удалении дублей их переносит `moveTxMarks`. Формат `txKey` не менять — иначе пометки потеряются.
 - `index.html` — настоящее приложение; `demo.html` + `js/demo-data.js` — демо с вымышленными данными (ничего не сохраняет, `IS_DEMO`). Изменения дизайна должны работать в обоих.
 - `balances.html` + `js/balances.js` + `css/balances.css` — отдельная страница «Баланси». PIN в `js/balances.js` защищает только от случайного взгляда (код публичный): ничего личного туда не класть.
 - `css/style.css` — цвета только через токены в `:root`; тёмная тема — `:root[data-theme="dark"]`. Новых «зашитых» цветов не добавлять.
@@ -34,9 +46,9 @@
 
 ## Категории
 - Встроенные названия живут и в коде (правила, MCC, «перекази людям»): переименование — через `catRenames` + `cn()`, удаление — `catDeleted`; данные пользователя переписываются в `renameCategory`/`deleteCategory`. «інше» и «перекази людям» удалять нельзя.
+- Порядок определения категории (`categoryFor`): выбор для одной операции (`txCategoryOverride`) → 26 лей → «others (T)» → `categorize()`: мелкие Wizz/Ryanair (< 600) → «кава в літаку», выбор по магазину (`overrides`), ключевые слова (`defaultRules`), перевод человеку (`isPersonTransfer`), `mccFallback`, «інше».
 - Личные правила (регулярные платежи, 26 лей в Lidl/Mega Image → «others (T)», Apple iCloud/YouTube) — осознанно под владелицу.
 
 ## Проверка изменений
-- `node --check js/app.js`.
 - Playwright (уже установлен): `python3 -m http.server 8765`. Проще всего проверять на `demo.html`. Для `index.html` тестового стенда в репозитории нет: подмену `supabase-js` и `api.monobank.ua` (`page.route`) собрать во временной папке, в репозиторий не класть. Смотреть 1440 px, 1100 px и телефон 375 px (без горизонтального скролла), светлую и тёмную тему.
 - Для ревью — субагент `code-reviewer` (`.claude/agents/code-reviewer.md`, только читает). Его находки проверять по коду перед исправлением.
