@@ -699,3 +699,5 @@
   .ms-bc-secret:hover .ms-bc-mask,.ms-bc-secret:focus-visible .ms-bc-mask,.ms-bc-secret.is-shown .ms-bc-mask{display:none;}
   @media (hover:none){ .ms-bc-secret:hover .ms-bc-real{display:none;} .ms-bc-secret:hover .ms-bc-mask{display:inline-block;}
     .ms-bc-secret.is-shown .ms-bc-real{display:inline;} .ms-bc-secret.is-shown .ms-bc-mask{display:none;} }
+  .ms-secret-light:focus-visible{outline-color:var(--gold);}
+  .ms-secret-light .ms-bc-mask{filter:blur(7px);}

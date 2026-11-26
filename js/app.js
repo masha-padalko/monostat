@@ -54,6 +54,19 @@ async function setCategoryIcon(name, icon){
   else{ catIcons[name] = icon; await storageSet('ms_caticons', JSON.stringify(catIcons)); }
   applyCatRenames();
 }
+// Trip notes are kept per category name: move them along (on delete they join "інше").
+function moveTripCategoryNotes(from, to){
+  let changed = false;
+  state.trips.forEach(tr=>{
+    const n = tr.categoryNotes && tr.categoryNotes[from];
+    if(!n) return;
+    const have = tr.categoryNotes[to];
+    tr.categoryNotes[to] = have ? have+' · '+n : n;
+    delete tr.categoryNotes[from];
+    changed = true;
+  });
+  return changed;
+}
 async function renameCategory(oldName, newName){
   newName = (newName||'').trim();
   if(!newName || newName===oldName) return 'same';
@@ -70,6 +83,7 @@ async function renameCategory(oldName, newName){
   Object.keys(state.txCategoryOverride).forEach(k=>{ state.txCategoryOverride[k] = re(state.txCategoryOverride[k]); });
   state.manual.forEach(m=>{ m.cat = re(m.cat); });
   if(state.historySearch.cat===oldName) state.historySearch.cat = newName;
+  if(moveTripCategoryNotes(oldName, newName)) await persistTrips();
   if(catIcons[oldName]){ catIcons[newName] = catIcons[oldName]; delete catIcons[oldName]; await storageSet('ms_caticons', JSON.stringify(catIcons)); }
   if(oldName in state.catOff){ state.catOff[newName] = state.catOff[oldName]; delete state.catOff[oldName]; await storageSet('ms_catoff', JSON.stringify(state.catOff)); }
   applyCatRenames();
@@ -100,6 +114,7 @@ async function deleteCategory(name){
   Object.keys(state.txCategoryOverride).forEach(k=>{ state.txCategoryOverride[k] = re(state.txCategoryOverride[k]); });
   state.manual.forEach(m=>{ m.cat = re(m.cat); });
   if(state.historySearch.cat===name) state.historySearch.cat = '';
+  if(moveTripCategoryNotes(name, other)) await persistTrips();
   delete catIcons[name]; delete state.catOff[name];
   applyCatRenames();
   await storageSet('ms_catdeleted', JSON.stringify(catDeleted));
@@ -428,6 +443,7 @@ async function loadPersisted(){
   const ao = await storageGet('ms_amountoverride'); if(ao) state.amountOverride = JSON.parse(ao);
   const tco = await storageGet('ms_txcatoverride'); if(tco) state.txCategoryOverride = {...state.txCategoryOverride, ...JSON.parse(tco)};
   const tc = await storageGet('ms_txcache'); if(tc){ const stored = JSON.parse(tc); const known=new Set(state.txCache.map(x=>x.id)); stored.forEach(it=>{ if(!known.has(it.id)){ state.txCache.push(it); known.add(it.id); } }); }
+  if(dropCsvDuplicates()) await persistTxCache(); // operations doubled earlier by CSV + API
   const je = await storageGet('ms_jarenabled'); if(je!==null) state.jarEnabled = je==='true';
   const dbed = await storageGet('ms_dailybudgetenddate'); if(dbed) state.dailyBudgetEndDate = dbed;
   const tr = await storageGet('ms_trips'); if(tr) state.trips = JSON.parse(tr);
@@ -490,6 +506,24 @@ function reconcileRange(acc, a, b, items){
   });
   if(changed) persistTxCache();
 }
+// The same operation can come from a CSV report (id csv_…) and from the Monobank API (its own id).
+// Same card + same amount + within a minute = the same operation: the API copy is kept, the CSV one dropped.
+// Returns true if something was removed.
+function dropCsvDuplicates(){
+  // API operations by card + amount, each can absorb one CSV copy within a minute of it
+  const pool = new Map();
+  state.txCache.forEach(it=>{ if(!String(it.id).startsWith('csv_')){ const k = (it.acc||'')+'|'+it.amount; (pool.get(k)||pool.set(k,[]).get(k)).push(it.time); } });
+  const before = state.txCache.length;
+  state.txCache = state.txCache.filter(it=>{
+    if(!String(it.id).startsWith('csv_')) return true;
+    const times = pool.get((it.acc||'')+'|'+it.amount);
+    const i = times ? times.findIndex(t=>Math.abs(t-it.time)<=60) : -1;
+    if(i<0) return true;
+    times.splice(i,1); // one CSV copy per API copy, so real repeats survive
+    return false;
+  });
+  return state.txCache.length !== before;
+}
 function mergeIntoCache(items, acc){
   const known = new Map(state.txCache.map(x=>[x.id,x]));
   let added = 0, updated = 0;
@@ -503,6 +537,7 @@ function mergeIntoCache(items, acc){
       updated++;
     }
   });
+  if(added>0 && dropCsvDuplicates()) updated++;
   if(added>0 || updated>0) persistTxCache();
   return added;
 }
@@ -682,7 +717,7 @@ async function setNote(key, text){
 const SPLIT_CATS = ['продукти спільні','розваги спільні'];
 function noteButtonHandler(t, key, existingNote){
   let prefill = existingNote || '';
-  if(!existingNote && SPLIT_CATS.map(cn).includes(t.cat)){
+  if(!existingNote && SPLIT_CATS.filter(c=>!catDeleted.includes(c)).map(cn).includes(t.cat)){
     const nStr = prompt('На скільки осіб ділиш цю трату? (включно з тобою)', '2');
     const n = parseInt(nStr, 10);
     if(nStr!==null && n>0){
@@ -705,7 +740,7 @@ function exportData(){
     loanKeys: state.loanKeys, usedIncoming: state.usedIncoming, notes: state.notes,
     customCats: state.customCats, notExpense: state.notExpense, dayExcluded: state.dayExcluded,
     amountOverride: state.amountOverride, txCategoryOverride: state.txCategoryOverride, share: state.share,
-    txCache: state.txCache, trips: state.trips, tripOf: state.tripOf, catRenames, catIcons, catDeleted,
+    txCache: state.txCache, trips: state.trips, tripOf: state.tripOf, catRenames, catIcons, catDeleted, catOff: state.catOff, period: state.period,
     exportedAt: new Date().toISOString()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
@@ -741,7 +776,14 @@ async function importDataFromFile(file){
   }
   if(payload.catRenames){ catRenames = {...catRenames, ...payload.catRenames}; await storageSet('ms_catrenames', JSON.stringify(catRenames)); }
   if(payload.catIcons){ catIcons = {...catIcons, ...payload.catIcons}; await storageSet('ms_caticons', JSON.stringify(catIcons)); }
-  if(payload.catDeleted){ catDeleted = [...new Set(catDeleted.concat(payload.catDeleted))]; await storageSet('ms_catdeleted', JSON.stringify(catDeleted)); }
+  if(payload.catDeleted){
+    catDeleted = [...new Set(catDeleted.concat(payload.catDeleted))];
+    catDeleted.forEach(c=>{ delete catRenames[c]; }); // a deleted category has no current name
+    await storageSet('ms_catdeleted', JSON.stringify(catDeleted));
+    await storageSet('ms_catrenames', JSON.stringify(catRenames));
+  }
+  if(payload.catOff){ state.catOff = {...state.catOff, ...payload.catOff}; await storageSet('ms_catoff', JSON.stringify(state.catOff)); }
+  if(payload.period && payload.period.preset){ state.period = payload.period; applyPeriod(); await storageSet('ms_period', JSON.stringify(state.period)); }
   applyCatRenames();
   await persistOverrides(); await persistManual(); await persistDebts(); await persistNotes();
   await persistNotExpense(); await persistDayExcluded(); await persistAmountOverride(); await persistTxCategoryOverride();
@@ -919,7 +961,7 @@ async function setPeriod(p){
   if(IS_DEMO){ refreshCurrentView(); render(); return; }
   refreshCurrentView(); // what the cache already has — at once
   render();
-  if(state.refresh.status==='loading') refreshInBackground({skipInfo:true}); // the running one asked for the old dates
+  if(state.refresh.status==='loading') refreshAfterCurrent = true; // the running one asked for the old dates — refresh again when it's done
   else refreshNow(); // waits out the once-a-minute limit if needed
 }
 // Monobank gives at most 31 days per request: a longer period asks only for its last 31 days
@@ -958,7 +1000,7 @@ async function fetchStatement(token, account, fromUnix, toUnix){
 function mapAccounts(info){
   return (info.accounts||[]).map(a=>({
     id:a.id, pan: (a.maskedPan&&a.maskedPan[0])||(a.iban||'').slice(-6), type:a.type,
-    currency:a.currencyCode, balance:a.balance
+    currency:a.currencyCode, balance:a.balance, cashbackType:a.cashbackType
   }));
 }
 
@@ -1027,6 +1069,7 @@ function switchAccount(id){
 
 // Fresh balance + current-period statement, without blocking what is already on screen.
 let refreshRun = 0;
+let refreshAfterCurrent = false; // the period changed while a refresh was running
 async function refreshInBackground(opts){
   const info = opts && opts.info;       // card list already fetched a moment ago — don't ask twice
   const skipInfo = !!(opts && opts.skipInfo); // card switch: the list is on screen, and client-info has its own once-a-minute limit
@@ -1073,6 +1116,7 @@ async function refreshInBackground(opts){
       : 'Не вдалося оновити (немає зв\'язку?) — показую збережені дані.';
     state.refresh = {status:'error', msg, code};
   }
+  if(refreshAfterCurrent){ refreshAfterCurrent = false; if(state.step==='results'){ refreshCurrentView(); render(); refreshNow(); return; } }
   if(!stillSame) return;
   render();
   if(state.refresh.code==='limit'){
@@ -1212,8 +1256,8 @@ async function handleFetchStatement(){
       reconcileRange(account, fromUnix, toUnix, items);
       addSyncedRange(fromUnix, Math.min(toUnix, Math.floor(Date.now()/1000)), account);
     }
-    ingestTransactions(items);
     state.step = 'results';
+    refreshCurrentView(); // the whole period from the cache (the answer covers at most 31 days)
     state.refresh = {status:'ok', msg:'Оновлено о '+new Date().toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'}), code:''};
     rememberSelectedAccount(); // next visit opens straight on the dashboard with this card
   }catch(e){
@@ -1385,7 +1429,7 @@ function updateSignOutSlot(){
     </button>
   `;
   const signOutBtn = slot.querySelector('#signOutBtn');
-  if(signOutBtn) signOutBtn.addEventListener('click', async ()=>{ await signOutAuth(); render(); });
+  if(signOutBtn) signOutBtn.addEventListener('click', async ()=>{ await signOutAuth(); location.reload(); }); // a fresh page: no data of this account is left for the next one
 }
 
 function connectPanel(){
@@ -1784,8 +1828,8 @@ function resultsPanel(){
     row.innerHTML = `<input type="checkbox" class="ms-legend-chk"${off?'':' checked'} title="${off?'Увімкнути':'Вимкнути'}: рахувати цю категорію в сумі та на діаграмі" aria-label="Рахувати категорію ${escapeHtml(cat)}">
       <span class="ms-legend-chevron">${chev(expanded)}</span>
       <span class="ms-dot" style="background:${COLORS[cat]||'#666'}"></span>
-      <span class="ms-legend-icon">${ICONS[cat]||'❓'}</span>
-      <span class="ms-legend-cat">${cat}</span>
+      <span class="ms-legend-icon">${escapeHtml(ICONS[cat]||'❓')}</span>
+      <span class="ms-legend-cat">${escapeHtml(cat)}</span>
       <span class="ms-legend-amt">${fmt(sum)} ${curSym()}</span>
       <span class="ms-legend-pct" title="${off?'Не входить у суму на діаграмі':''}">${off?'поза сумою':pct}</span>`;
     const chk = row.querySelector('.ms-legend-chk');
@@ -1894,7 +1938,7 @@ function resultsPanel(){
     row.innerHTML = `
       ${/lidl/i.test(t.desc) && !t.manual
         ? '<span class="ms-txicon ms-txlogo" title="Lidl"><img src="img/lidl.png" alt="" width="36" height="36"></span>'
-        : `<span class="ms-txicon" style="background:${color}22;color:${color}">${ICONS[t.cat]||'•'}</span>`}
+        : `<span class="ms-txicon" style="background:${color}22;color:${color}">${escapeHtml(ICONS[t.cat]||'•')}</span>`}
       <span class="ms-txmain">
         <span class="ms-txdesc"></span>
         <span class="ms-txsub">${time}${escapeHtml(t.cat)}${tripName?` · ✈️ ${escapeHtml(tripName)}`:''}${isNotExpense?' · не витрата':''}</span>
@@ -2341,7 +2385,7 @@ function buildRecurringPaymentsPanel(){
   // One row per subscription, only its latest payment: iCloud is the ~$0.99 plan, YouTube
   // Premium the $5+ one. Other Apple price tiers and older groups aren't shown as separate
   // subscriptions — the operations themselves stay in the history untouched.
-  const appleKind = sub => sub.price>=5 ? 'youtube' : sub.price<2 ? 'icloud' : null;
+  const appleKind = sub => sub.cur!==840 ? null : sub.price>=5 ? 'youtube' : sub.price<2 ? 'icloud' : null; // thresholds are dollars
   const newestByKind = {};
   merged.forEach(sub=>{
     const k = appleKind(sub);
@@ -2384,7 +2428,7 @@ function buildRecurringPaymentsPanel(){
     if(soon) row.style.background = 'rgba(184,92,74,0.08)';
     row.innerHTML = `
       <span class="ms-today-cat-name ms-rec-name">${brandIcon(r.icon)}<span>${r.label}${r.note?`<br><small style="color:var(--muted);font-weight:400">${r.note}</small>`:''}</span></span>
-      <span class="ms-rec-meta">останній ${r.lastDate.toLocaleDateString('uk-UA',{day:'2-digit',month:'2-digit'})} · ${fmt(r.lastAmt)} ₴</span>
+      <span class="ms-rec-meta">останній ${r.lastDate.toLocaleDateString('uk-UA',{day:'2-digit',month:'2-digit'})} · ${fmt(r.lastAmt)} ${curSym()}</span>
       <span class="ms-rec-meta" style="${soon?'color:var(--rust);font-weight:700':''}">
         ${r.daysLeft<0 ? `⚠ просрочено на ${-r.daysLeft} дн.` : (soon ? `⚠ через ${r.daysLeft} дн.` : `через ${r.daysLeft} дн.`)}
       </span>
@@ -2431,7 +2475,7 @@ function buildBalancePanel(){
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4h-4"/><path d="M9.5 9.5h3.2a1.6 1.6 0 0 1 0 3.2h-1.4a1.6 1.6 0 0 0 0 3.2h3.2M12 8v1.5M12 15.9v1.6"/></svg>
             <span class="ms-bc-cb-info" tabindex="0" role="img" aria-label="${tipText}" data-tip="${tipText}">i</span>
           </span>
-          <span class="ms-bc-cb-net">${fmt(ready ? netCb : accCb)} ${curSym()}</span>
+          <span class="ms-bc-cb-net">${fmt(ready ? netCb : accCb)} ₴</span>
           ${ready ? '' : '<span class="ms-bc-cb-low">менше 100 ₴</span>'}
         </div>`;
     }
@@ -2458,13 +2502,7 @@ function buildBalancePanel(){
       </div>
     </div>
   `;
-  // hidden balance: shown on hover/focus, a tap toggles it on a phone
-  const secret = p.querySelector('.ms-bc-secret');
-  if(secret){
-    const toggle = ()=>{ const on = secret.classList.toggle('is-shown'); secret.setAttribute('aria-label', on ? 'Сховати баланс' : 'Показати баланс'); };
-    secret.addEventListener('click', toggle);
-    secret.addEventListener('keydown', e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggle(); } });
-  }
+  bindSecret(p.querySelector('.ms-bc-secret'));
   return p;
 }
 
@@ -2473,6 +2511,13 @@ function buildBalancePanel(){
 function eyeIcon(open){
   return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${open ? '' : '<path d="M4 4l16 16"/>'}</svg>`;
+}
+// A hidden amount (card balance, daily budget): shown on hover/focus, a tap toggles it on a phone.
+function bindSecret(el){
+  if(!el) return;
+  const toggle = ()=>{ const on = el.classList.toggle('is-shown'); el.setAttribute('aria-label', on ? 'Сховати суму' : 'Показати суму'); };
+  el.addEventListener('click', toggle);
+  el.addEventListener('keydown', e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggle(); } });
 }
 function buildDailyBudgetPanel(all){
   const p = document.createElement('div');
@@ -2497,11 +2542,13 @@ function buildDailyBudgetPanel(all){
     ${state.jarEnabled ? `
     <div style="margin-top:10px">
       <div class="ms-field" style="max-width:260px;margin-bottom:12px">
-        <label for="dailyBudgetEndDate" title="Баланс ${fmt(acc.balance/100)} ${curSym()} ÷ ${days} дн. (до ${endDateLabel}, включно)">Розрахувати до дати · ${days} дн.</label>
+        <label for="dailyBudgetEndDate" title="Баланс картки ÷ ${days} дн. (до ${endDateLabel}, включно)">Розрахувати до дати · ${days} дн.</label>
         <input type="date" id="dailyBudgetEndDate" min="${today}" value="${endDate}">
       </div>
-      <div class="ms-today-amt" style="font-size:24px;color:var(--gold)">${fmt(dailyBudget)} ${curSym()}</div>
-      <div class="ms-hint" style="margin:0;opacity:.8">${fmtEur(dailyBudget, curCode()).trim()}</div>
+      <div class="ms-bc-secret ms-secret-light" tabindex="0" role="button" aria-label="Показати суму" title="Наведи або натисни, щоб побачити">
+        <div class="ms-today-amt" style="font-size:24px;color:var(--gold)"><span class="ms-bc-real">${fmt(dailyBudget)} ${curSym()}</span><span class="ms-bc-mask" aria-hidden="true">8 888,88 ${curSym()}</span></div>
+        <div class="ms-hint" style="margin:0;opacity:.8"><span class="ms-bc-real">${fmtEur(dailyBudget, curCode()).trim()}</span><span class="ms-bc-mask" aria-hidden="true">(~888,88 €)</span></div>
+      </div>
     </div>
     ` : ''}
   `;
@@ -2512,6 +2559,7 @@ function buildDailyBudgetPanel(all){
     await storageSet('ms_jarenabled', String(state.jarEnabled));
     render();
   });
+  bindSecret(p.querySelector('.ms-bc-secret'));
   const endDateInput = p.querySelector('#dailyBudgetEndDate');
   if(endDateInput) endDateInput.addEventListener('change', async e=>{
     const selectedDate = e.target.value;
@@ -3256,7 +3304,7 @@ function buildCustomCategoryPanel(){
   sortedCats().forEach(name=>{
     const row = document.createElement('div');
     row.className = 'ms-catman-row';
-    const icon = `<span class="ms-catman-ic" style="background:${(COLORS[name]||'#8C7A5C')}22">${ICONS[name]||'🏷️'}</span>`;
+    const icon = `<span class="ms-catman-ic" style="background:${(COLORS[name]||'#8C7A5C')}22">${escapeHtml(ICONS[name]||'🏷️')}</span>`;
     if(editingCat===name){
       row.classList.add('is-editing');
       let chosen = ICONS[name] || '🏷️';
