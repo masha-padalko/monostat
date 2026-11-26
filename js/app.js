@@ -443,7 +443,6 @@ async function loadPersisted(){
   const ao = await storageGet('ms_amountoverride'); if(ao) state.amountOverride = JSON.parse(ao);
   const tco = await storageGet('ms_txcatoverride'); if(tco) state.txCategoryOverride = {...state.txCategoryOverride, ...JSON.parse(tco)};
   const tc = await storageGet('ms_txcache'); if(tc){ const stored = JSON.parse(tc); const known=new Set(state.txCache.map(x=>x.id)); stored.forEach(it=>{ if(!known.has(it.id)){ state.txCache.push(it); known.add(it.id); } }); }
-  if(dropCsvDuplicates()) await persistTxCache(); // operations doubled earlier by CSV + API
   const je = await storageGet('ms_jarenabled'); if(je!==null) state.jarEnabled = je==='true';
   const dbed = await storageGet('ms_dailybudgetenddate'); if(dbed) state.dailyBudgetEndDate = dbed;
   const tr = await storageGet('ms_trips'); if(tr) state.trips = JSON.parse(tr);
@@ -465,6 +464,8 @@ async function loadPersisted(){
   const crn = await storageGet('ms_catrenames');
   if(crn){ try{ catRenames = JSON.parse(crn) || {}; }catch(e){} }
   applyCatRenames();
+  // operations doubled earlier by CSV + API — only now, when every saved mark (trips too) is loaded
+  if(dropCsvDuplicates()) await persistTxCache();
 }
 
 async function persistOverrides(){ await storageSet('ms_overrides', JSON.stringify(state.overrides)); }
@@ -512,17 +513,36 @@ function reconcileRange(acc, a, b, items){
 function dropCsvDuplicates(){
   // API operations by card + amount, each can absorb one CSV copy within a minute of it
   const pool = new Map();
-  state.txCache.forEach(it=>{ if(!String(it.id).startsWith('csv_')){ const k = (it.acc||'')+'|'+it.amount; (pool.get(k)||pool.set(k,[]).get(k)).push(it.time); } });
+  state.txCache.forEach(it=>{ if(it.acc && !String(it.id).startsWith('csv_')){ const k = it.acc+'|'+it.amount; (pool.get(k)||pool.set(k,[]).get(k)).push(it); } });
   const before = state.txCache.length;
+  let movedMarks = false;
   state.txCache = state.txCache.filter(it=>{
-    if(!String(it.id).startsWith('csv_')) return true;
-    const times = pool.get((it.acc||'')+'|'+it.amount);
-    const i = times ? times.findIndex(t=>Math.abs(t-it.time)<=60) : -1;
+    if(!it.acc || !String(it.id).startsWith('csv_')) return true; // a card must be known on both sides
+    const list = pool.get(it.acc+'|'+it.amount);
+    const i = list ? list.findIndex(x=>Math.abs(x.time-it.time)<=60) : -1;
     if(i<0) return true;
-    times.splice(i,1); // one CSV copy per API copy, so real repeats survive
+    const api = list.splice(i,1)[0]; // one CSV copy per API copy, so real repeats survive
+    if(moveTxMarks(txKey(mapRawItem(it)), txKey(mapRawItem(api)))) movedMarks = true;
     return false;
   });
+  if(movedMarks) persistTxMarks();
   return state.txCache.length !== before;
+}
+// Her marks on one operation (note, category, trip, share, "not an expense"…) keyed by txKey:
+// move them from one copy to another, without overwriting what the other copy already has.
+const TX_MARK_MAPS = ['notes','txCategoryOverride','tripOf','share','notExpense','amountOverride','loanKeys','dayExcluded','usedIncoming'];
+function moveTxMarks(from, to){
+  if(from===to) return false;
+  let moved = false;
+  TX_MARK_MAPS.forEach(m=>{
+    const map = state[m];
+    if(map && map[from]!==undefined){ if(map[to]===undefined) map[to] = map[from]; delete map[from]; moved = true; }
+  });
+  return moved;
+}
+function persistTxMarks(){
+  persistNotes(); persistTxCategoryOverride(); persistTrips(); persistShare();
+  persistNotExpense(); persistAmountOverride(); persistDebts(); persistDayExcluded();
 }
 function mergeIntoCache(items, acc){
   const known = new Map(state.txCache.map(x=>[x.id,x]));
@@ -537,7 +557,7 @@ function mergeIntoCache(items, acc){
       updated++;
     }
   });
-  if(added>0 && dropCsvDuplicates()) updated++;
+  if((added>0 || updated>0) && dropCsvDuplicates()) updated++;
   if(added>0 || updated>0) persistTxCache();
   return added;
 }
@@ -740,7 +760,7 @@ function exportData(){
     loanKeys: state.loanKeys, usedIncoming: state.usedIncoming, notes: state.notes,
     customCats: state.customCats, notExpense: state.notExpense, dayExcluded: state.dayExcluded,
     amountOverride: state.amountOverride, txCategoryOverride: state.txCategoryOverride, share: state.share,
-    txCache: state.txCache, trips: state.trips, tripOf: state.tripOf, catRenames, catIcons, catDeleted, catOff: state.catOff, period: state.period,
+    txCache: state.txCache, trips: state.trips, tripOf: state.tripOf, catRenames, catIcons, catDeleted, catOff: state.catOff,
     exportedAt: new Date().toISOString()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
@@ -777,13 +797,20 @@ async function importDataFromFile(file){
   if(payload.catRenames){ catRenames = {...catRenames, ...payload.catRenames}; await storageSet('ms_catrenames', JSON.stringify(catRenames)); }
   if(payload.catIcons){ catIcons = {...catIcons, ...payload.catIcons}; await storageSet('ms_caticons', JSON.stringify(catIcons)); }
   if(payload.catDeleted){
-    catDeleted = [...new Set(catDeleted.concat(payload.catDeleted))];
+    const newly = payload.catDeleted.filter(c=>BASE_CATS.includes(c) && !UNDELETABLE.includes(c) && !catDeleted.includes(c));
+    const goneNames = newly.map(cn); // their names on this device, before they disappear
+    catDeleted = [...new Set(catDeleted.concat(newly))];
+    const other = cn('інше');
+    const re = v => goneNames.includes(v) ? other : v;
+    Object.keys(state.overrides).forEach(k=>{ state.overrides[k] = re(state.overrides[k]); });
+    Object.keys(state.txCategoryOverride).forEach(k=>{ state.txCategoryOverride[k] = re(state.txCategoryOverride[k]); });
+    state.manual.forEach(m=>{ m.cat = re(m.cat); });
+    goneNames.forEach(n=>moveTripCategoryNotes(n, other));
     catDeleted.forEach(c=>{ delete catRenames[c]; }); // a deleted category has no current name
     await storageSet('ms_catdeleted', JSON.stringify(catDeleted));
     await storageSet('ms_catrenames', JSON.stringify(catRenames));
   }
   if(payload.catOff){ state.catOff = {...state.catOff, ...payload.catOff}; await storageSet('ms_catoff', JSON.stringify(state.catOff)); }
-  if(payload.period && payload.period.preset){ state.period = payload.period; applyPeriod(); await storageSet('ms_period', JSON.stringify(state.period)); }
   applyCatRenames();
   await persistOverrides(); await persistManual(); await persistDebts(); await persistNotes();
   await persistNotExpense(); await persistDayExcluded(); await persistAmountOverride(); await persistTxCategoryOverride();
@@ -1075,6 +1102,7 @@ async function refreshInBackground(opts){
   const skipInfo = !!(opts && opts.skipInfo); // card switch: the list is on screen, and client-info has its own once-a-minute limit
   const retried = !!(opts && opts.retried);
   const run = ++refreshRun;             // a newer run (card switched meanwhile) makes this one stale
+  refreshAfterCurrent = false;          // this run already asks for the current dates
   const token = state.token.trim();
   const account = state.selectedAccount;
   const from = state.from, to = state.to;
@@ -1116,7 +1144,7 @@ async function refreshInBackground(opts){
       : 'Не вдалося оновити (немає зв\'язку?) — показую збережені дані.';
     state.refresh = {status:'error', msg, code};
   }
-  if(refreshAfterCurrent){ refreshAfterCurrent = false; if(state.step==='results'){ refreshCurrentView(); render(); refreshNow(); return; } }
+  if(refreshAfterCurrent){ refreshAfterCurrent = false; if(state.step==='results' && state.refresh.code!=='token'){ refreshCurrentView(); render(); refreshNow(); return; } }
   if(!stillSame) return;
   render();
   if(state.refresh.code==='limit'){
@@ -1429,7 +1457,15 @@ function updateSignOutSlot(){
     </button>
   `;
   const signOutBtn = slot.querySelector('#signOutBtn');
-  if(signOutBtn) signOutBtn.addEventListener('click', async ()=>{ await signOutAuth(); location.reload(); }); // a fresh page: no data of this account is left for the next one
+  if(signOutBtn) signOutBtn.addEventListener('click', async ()=>{
+    // the Monobank token and card list stay only on this device: forget them, so the next account
+    // signing in here can't load (and save) this person's statements; a fresh page clears the rest
+    try{ localStorage.removeItem('monostat_ms_token'); }catch(e){}
+    await storageSet('ms_token', '');
+    clearAccountsSnapshot();
+    await signOutAuth();
+    location.reload();
+  });
 }
 
 function connectPanel(){
@@ -2401,8 +2437,8 @@ function buildRecurringPaymentsPanel(){
     rows.push({ id:`apple_${last.currency}_${sub.first.getTime()}`,
       // her ~$7–9 Apple subscription is YouTube Premium; the small one (~$1) is iCloud storage
       ...(sub.price>=5
-        ? {label:`YouTube Premium · Apple (${fmt(Math.abs(last.amount))} ₴${origNote})`, icon:'youtube'}
-        : {label:`iCloud · Apple (${fmt(Math.abs(last.amount))} ₴${origNote})`, icon:'icloud'}),
+        ? {label:`YouTube Premium · Apple (${fmt(Math.abs(last.amount))} ${curSym()}${origNote})`, icon:'youtube'}
+        : {label:`iCloud · Apple (${fmt(Math.abs(last.amount))} ${curSym()}${origNote})`, icon:'icloud'}),
       lastAmt:Math.abs(last.amount), lastDate:last.date, nextDue, daysLeft, note:priceNote });
   });
 
@@ -3380,8 +3416,9 @@ function buildConicGradient(catList, total){
   return stops.join(', ');
 }
 
+// Safe for text AND for attribute values ("…" and '…'): quotes are escaped too.
 function escapeHtml(s){
-  const d = document.createElement('div'); d.textContent = s||''; return d.innerHTML;
+  return String(s==null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 // ---------- random money quote instead of a static heading (new one on every page load) ----------
