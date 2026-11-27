@@ -135,7 +135,7 @@ function frequentCats(){
   const counts = {};
   const bump = c=>{ if(CATS.includes(c)) counts[c] = (counts[c]||0) + 1; };
   accCache().forEach(it=>{ if(it.amount<0 && it.time*1000>=since) bump(categoryFor(mapRawItem(it))); });
-  state.manual.forEach(m=>{ if(m.amount<0 && manualDate(m).getTime()>=since) bump(m.cat); });
+  cardManual().forEach(m=>{ if(m.amount<0 && manualDate(m).getTime()>=since) bump(m.cat); });
   const total = Object.values(counts).reduce((sum,n)=>sum+n, 0);
   frequentCatsMemo = total < 10 ? [] : Object.entries(counts)
     .sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],'uk'))
@@ -486,12 +486,14 @@ async function persistTxCache(){
 }
 // The cache holds operations of every card she has ever loaded. `acc` on an item says which
 // card it belongs to — set whenever the bank returns that operation for that card. Items cached
-// before this existed have no `acc`: they stay visible until a statement proves otherwise
+// before this existed have no `acc`: they stay visible on ₴ cards until a statement proves otherwise
 // (`notAcc` lists the cards whose complete statement for that time did NOT contain the item).
 function accCache(){
   const id = state.selectedAccount;
   if(IS_DEMO || !id) return state.txCache;
-  return state.txCache.filter(it=>it.acc ? it.acc===id : !(it.notAcc && it.notAcc.includes(id)));
+  // unlabelled items are old ₴-card history (cached before labels, or imported): never on a € / $ card
+  const uah = curCode()===980;
+  return state.txCache.filter(it=>it.acc ? it.acc===id : uah && !(it.notAcc && it.notAcc.includes(id)));
 }
 // `items` is the COMPLETE statement of card `acc` for [a,b]: any unlabelled cached operation
 // in that time that the bank didn't return is not this card's (another card, or a CSV twin).
@@ -861,6 +863,11 @@ function curSym(){
 function curCode(){
   const acc = state.accounts.find(a=>a.id===state.selectedAccount);
   return acc ? acc.currency : 980;
+}
+// Manual entries are stored in hryvnias and belong to no card: they join only a ₴ card,
+// otherwise their ₴ amounts would be shown (and summed) as euros/dollars.
+function cardManual(){
+  return curCode()===980 ? state.manual : [];
 }
 const MONO_RATES_CACHE_KEY = 'monostat_public_currency_rates';
 const MONO_RATES_CACHE_MS = 60*1000;
@@ -1330,7 +1337,7 @@ function getAllHistoricalExpenses(){
     .map(mapRawItem)
     .filter(t=>t.amount<0 && !state.loanKeys[txKey(t)])
     .map(t=>applyShare({...t, cat: categoryFor(t)}));
-  const fromManual = state.manual
+  const fromManual = cardManual()
     .filter(m=>m.amount<0)
     .map(m=>({date:manualDate(m), desc:m.desc, amount:m.amount, cat:m.cat, manual:true, manualTime:!!m.time}));
   return fromCache.concat(fromManual);
@@ -1783,7 +1790,7 @@ function resultsPanel(){
   const expenses = activeTxs.filter(t=>t.amount<0 && !state.loanKeys[txKey(t)]).map(t=>applyShare({
     ...t, cat: categoryFor(t)
   }));
-  const manualExpenses = state.manual.filter(m=>{
+  const manualExpenses = cardManual().filter(m=>{
     if(m.amount>=0) return false;
     const d = manualDate(m).getTime();
     // only manual entries dated within the selected period
@@ -1810,7 +1817,6 @@ function resultsPanel(){
     byCat[cat] = (byCat[cat]||0) + r.amount; // amount is positive, reduces the (negative) category total toward zero
   });
 
-  const total = Object.values(byCat).reduce((s,v)=>s+v,0);
   // biggest spend first, but transfers to people are not real spending categories — always last
   const catList = Object.entries(byCat).sort((a,b)=>{
     const ta = a[0]===cn('перекази людям'), tb = b[0]===cn('перекази людям');
@@ -1828,12 +1834,15 @@ function resultsPanel(){
   // categories she switched off in the list (checkbox) leave the donut and the total, like transfers
   // catOff[c]: true = off, false = switched on by her; transfers are off unless she ticks them
   const isOff = c => (c in state.catOff) ? !!state.catOff[c] : c===TRANSFERS_CAT;
-  const cleanTotal = total - Object.entries(byCat).reduce((s,[c,v])=>s+(isOff(c)?v:0), 0);
+  // a category with more money back than spent (a refund for a purchase from an earlier
+  // period, e.g. a cancelled Airbnb) is not spending: shown green, kept out of the total and donut
+  const isRefundOnly = c => byCat[c] > 0;
+  const cleanTotal = Object.entries(byCat).reduce((s,[c,v])=>s+(isOff(c)||isRefundOnly(c)?0:v), 0);
   const avgPerDay = Math.abs(cleanTotal)/periodDays;
 
   const panel1 = document.createElement('div');
   panel1.className='ms-panel';
-  const donutGradient = buildConicGradient(catList.filter(([c])=>!isOff(c)), cleanTotal);
+  const donutGradient = buildConicGradient(catList.filter(([c])=>!isOff(c) && !isRefundOnly(c)), cleanTotal);
 
   panel1.innerHTML = `
     <div class="ms-hero">
@@ -1858,16 +1867,18 @@ function resultsPanel(){
     const row = document.createElement('div');
     row.className='ms-legend-row ms-legend-row-clickable';
     const off = isOff(cat);
-    const pct = off ? '' : (cleanTotal ? ((Math.abs(sum)/Math.abs(cleanTotal))*100).toFixed(1)+'%' : '0.0%');
+    const back = isRefundOnly(cat);
+    const pct = off ? '' : back ? '↩' : (cleanTotal ? ((Math.abs(sum)/Math.abs(cleanTotal))*100).toFixed(1)+'%' : '0.0%');
     const expanded = !!state.expandedCats[cat];
     if(off) row.classList.add('is-off');
+    if(back) row.classList.add('is-refund');
     row.innerHTML = `<input type="checkbox" class="ms-legend-chk"${off?'':' checked'} title="${off?'Увімкнути':'Вимкнути'}: рахувати цю категорію в сумі та на діаграмі" aria-label="Рахувати категорію ${escapeHtml(cat)}">
       <span class="ms-legend-chevron">${chev(expanded)}</span>
       <span class="ms-dot" style="background:${COLORS[cat]||'#666'}"></span>
       <span class="ms-legend-icon">${escapeHtml(ICONS[cat]||'❓')}</span>
       <span class="ms-legend-cat">${escapeHtml(cat)}</span>
-      <span class="ms-legend-amt">${fmt(sum)} ${curSym()}</span>
-      <span class="ms-legend-pct" title="${off?'Не входить у суму на діаграмі':''}">${off?'поза сумою':pct}</span>`;
+      <span class="ms-legend-amt">${back?'+':''}${fmt(sum)} ${curSym()}</span>
+      <span class="ms-legend-pct" title="${off?'Не входить у суму на діаграмі':back?'Повернення за покупку з іншого періоду — не входить у суму':''}">${off?'поза сумою':pct}</span>`;
     const chk = row.querySelector('.ms-legend-chk');
     if(chk){
       chk.addEventListener('click', e=>e.stopPropagation()); // the row itself unfolds the operations
@@ -1926,7 +1937,7 @@ function resultsPanel(){
   const panel2 = document.createElement('div');
   panel2.className='ms-panel';
   panel2.innerHTML = `<h2>Всі операції <span class="ms-h2-period">${periodLabel(state.from, state.to)}</span>
-      <button type="button" class="ms-icon-round ms-manual-toggle" id="manualToggle" aria-expanded="${!!state.manualFormOpen}" aria-controls="manualForm" title="${state.manualFormOpen?'Закрити ручне введення':'Ручне введення: додати витрату'}" aria-label="Ручне введення витрати">
+      <button type="button" class="ms-icon-round ms-manual-toggle" id="manualToggle"${curCode()===980?'':' hidden'} aria-expanded="${!!state.manualFormOpen}" aria-controls="manualForm" title="${state.manualFormOpen?'Закрити ручне введення':'Ручне введення: додати витрату'}" aria-label="Ручне введення витрати">
         <svg class="ic-open" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h4L16 12l-4-4-9 9v4z"/><path d="M10.5 9.5l4 4"/><path d="M19 2v6M16 5h6"/></svg>
         <svg class="ic-close" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button></h2><p class="ms-hint">Натисни на операцію, щоб змінити категорію (запам'ятається для цього мерчанта), прив'язати її до поїздки, позначити як «не витрата», вказати свою частку або додати нотатку.</p>
@@ -2142,7 +2153,7 @@ function resultsPanel(){
   const panel3 = document.createElement('div');
   panel3.className='ms-ops-manual';
   panel3.id = 'manualForm';
-  panel3.hidden = !state.manualFormOpen;
+  panel3.hidden = !state.manualFormOpen || curCode()!==980; // entries are in ₴ — only for a ₴ card
   const MANUAL_CURRENCIES = [{code:980,label:'₴ UAH'},{code:978,label:'€ EUR'},{code:840,label:'$ USD'},{code:985,label:'zł PLN'},{code:946,label:'lei RON'},{code:981,label:'₾ GEL'}];
   panel3.innerHTML = `
     <div class="ms-ops-manual-title">Додати готівкову витрату вручну</div>
