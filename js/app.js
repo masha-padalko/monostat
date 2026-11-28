@@ -3,7 +3,7 @@
 try{
 
 let CATS = ['продукти','продукти спільні','таксі','транспорт','Подорожі: літак','Подорожі: кава в літаку','Подорожі: потяг',
-  'Подорожі: автобус','Подорожі: громадський транспорт','авто','пальне','обіди','догляд','краса',
+  'Подорожі: автобус','Подорожі: громадський транспорт','Подорожі: житло','авто','пальне','обіди','догляд','краса',
   'ліки','аналізи','йога','подарунки','розваги','розваги спільні','інтернет','одяг','готівка (зняття)','послуги (ФОП)',
   'перекази людям','комунальні послуги','інше'];
 
@@ -153,7 +153,7 @@ function categoryOptionsHtml(selected){
 const COLORS = {
   'продукти':'#C9A24B','продукти спільні':'#C4A24B','таксі':'#4FA98C','транспорт':'#7FB7A3',
   'Подорожі: літак':'#B7734F','Подорожі: кава в літаку':'#D9A374','Подорожі: потяг':'#D4956E',
-  'Подорожі: автобус':'#E3B084','Подорожі: громадський транспорт':'#8C6A4E',
+  'Подорожі: автобус':'#E3B084','Подорожі: громадський транспорт':'#8C6A4E','Подорожі: житло':'#A9805E',
   'авто':'#8C6A5C','пальне':'#C15B4A','обіди':'#E0C468','догляд':'#6E8FA8','краса':'#A87FA8',
   'ліки':'#7FA8A0','аналізи':'#5C8C8C','йога':'#8FA85C','подарунки':'#D48FAA',
   'розваги':'#B88AC4','розваги спільні':'#C4A0CE',
@@ -165,7 +165,7 @@ const COLORS = {
 const ICONS = {
   'продукти':'🧺','продукти спільні':'🧺🤝','таксі':'🚕','транспорт':'🚌',
   'Подорожі: літак':'✈️','Подорожі: кава в літаку':'☕','Подорожі: потяг':'🚆',
-  'Подорожі: автобус':'🚌','Подорожі: громадський транспорт':'🚎',
+  'Подорожі: автобус':'🚌','Подорожі: громадський транспорт':'🚎','Подорожі: житло':'🏨',
   'авто':'🚗','пальне':'⛽','обіди':'🍽️','догляд':'🏬','краса':'💅',
   'ліки':'💊','аналізи':'💉','йога':'🧘','подарунки':'🎁',
   'розваги':'🎉','розваги спільні':'🎉🤝',
@@ -183,6 +183,7 @@ function defaultRules(){
     {kw:['укрзалізниця','залізни','cfr','societatea nationala'],cat:'Подорожі: потяг'},
     {kw:['flixbus','bus station','автовокзал'],cat:'Подорожі: автобус'},
     {kw:['omio','busfor'],cat:'Подорожі: громадський транспорт'},
+    {kw:['airbnb','booking.com','hotels.com','hotel','hostel'],cat:'Подорожі: житло'},
     {kw:['окко','wog','азс','avias','socar','glusco','azs'],cat:'пальне'},
     {kw:['kaviarnia','dnata catering','zhniva','santandreea','imbarcadero','vypichka','the coffee','кав\'ярня','кафе'],cat:'обіди'},
     {kw:['prostor','brocard','eva '],cat:'догляд'},
@@ -200,7 +201,7 @@ function defaultRules(){
 
 function mccFallback(mcc){
   const m = {4111:'транспорт',4112:'Подорожі: потяг',4121:'таксі',4131:'Подорожі: громадський транспорт',
-    4722:'Подорожі: літак',3000:'Подорожі: літак',5411:'продукти',5499:'продукти',
+    4722:'Подорожі: літак',3000:'Подорожі: літак',7011:'Подорожі: житло',5411:'продукти',5499:'продукти',
     5541:'пальне',5814:'обіди',5812:'обіди',5977:'краса',5912:'ліки',8071:'аналізи',8099:'аналізи',
     7997:'йога',5691:'одяг',6011:'готівка (зняття)',4900:'інтернет',4814:'інтернет',7299:'Подорожі: громадський транспорт'};
   return m[mcc] || null;
@@ -1812,9 +1813,14 @@ function resultsPanel(){
     CANCELLATION_KEYWORDS_GLOBAL.some(k=>t.desc.includes(k)) ||
     REFUND_PRONE_MERCHANTS_GLOBAL.some(m=>t.desc.toLowerCase().includes(m))
   ));
-  periodRefunds.forEach(r=>{
+  // A refund is netted into its category only while that category has at least as much spending
+  // in the period; a refund for a purchase from an earlier period (e.g. a cancelled Airbnb) is not
+  // a spending category — it's listed apart under the categories and only lowers the total.
+  const nettedRefunds = [], looseRefunds = [];
+  [...periodRefunds].sort((a,b)=>a.date-b.date).forEach(r=>{
     const cat = categoryFor(r);
-    byCat[cat] = (byCat[cat]||0) + r.amount; // amount is positive, reduces the (negative) category total toward zero
+    if((byCat[cat]||0) + r.amount <= 0){ byCat[cat] += r.amount; nettedRefunds.push(r); } // amount is positive
+    else looseRefunds.push(r);
   });
 
   // biggest spend first, but transfers to people are not real spending categories — always last
@@ -1834,51 +1840,52 @@ function resultsPanel(){
   // categories she switched off in the list (checkbox) leave the donut and the total, like transfers
   // catOff[c]: true = off, false = switched on by her; transfers are off unless she ticks them
   const isOff = c => (c in state.catOff) ? !!state.catOff[c] : c===TRANSFERS_CAT;
-  // a category with more money back than spent (a refund for a purchase from an earlier
-  // period, e.g. a cancelled Airbnb) is not spending: shown green, kept out of the total and donut
-  const isRefundOnly = c => byCat[c] > 0;
-  const cleanTotal = Object.entries(byCat).reduce((s,[c,v])=>s+(isOff(c)||isRefundOnly(c)?0:v), 0);
-  const avgPerDay = Math.abs(cleanTotal)/periodDays;
+  const cleanTotal = Object.entries(byCat).reduce((s,[c,v])=>s+(isOff(c)?0:v), 0); // spending of the counted categories
+  const countedLoose = looseRefunds.filter(r=>!isOff(categoryFor(r)));
+  const looseSum = countedLoose.reduce((s,r)=>s+r.amount, 0);
+  const netTotal = cleanTotal + looseSum; // what the period cost, money back included (> 0: more came back)
+  const avgPerDay = Math.max(0, -netTotal)/periodDays;
 
   const panel1 = document.createElement('div');
   panel1.className='ms-panel';
-  const donutGradient = buildConicGradient(catList.filter(([c])=>!isOff(c) && !isRefundOnly(c)), cleanTotal);
+  const donutGradient = buildConicGradient(catList.filter(([c])=>!isOff(c)), cleanTotal);
 
   panel1.innerHTML = `
     <div class="ms-hero">
       <div class="ms-donut-wrap">
         <div class="ms-donut" style="background:conic-gradient(${donutGradient})"></div>
         <div class="ms-donut-center">
-          <div class="amt">${fmt(cleanTotal)} ${curSym()}</div>
-          <div class="lbl" style="margin-top:2px;opacity:.75">${fmtEur(cleanTotal, curCode()).trim()}</div>
+          <div class="amt"${netTotal>0?' style="color:var(--teal)"':''}>${netTotal>0?'+':''}${fmt(netTotal)} ${curSym()}</div>
+          <div class="lbl" style="margin-top:2px;opacity:.75">${fmtEur(netTotal, curCode()).trim()}</div>
         </div>
       </div>
       <div class="ms-legend" id="legendWrap"></div>
     </div>
+    ${looseRefunds.length ? `<div class="ms-refunds"><div class="ms-refunds-title">Повернення за покупки з інших періодів — уже враховані в сумі</div>${
+      looseRefunds.sort((a,b)=>b.date-a.date).map(r=>`<div class="ms-refunds-row"><span class="ms-refunds-date">${dtStr(r.date)}</span><span class="ms-refunds-desc">↩ ${escapeHtml(r.desc)}</span><span class="ms-refunds-amt">+${fmt(r.amount)} ${curSym()}</span></div>`).join('')
+    }</div>` : ''}
     <div class="ms-hint" style="margin-top:6px;text-align:center">Середня трата в день: <b style="color:var(--text)">${fmt(avgPerDay)} ${curSym()}</b> ${fmtEur(avgPerDay, curCode())} · за ${periodDays} дн.</div>
   `;
   const legend = panel1.querySelector('#legendWrap');
   const byCatTx = {};
   all.forEach(t=>{ (byCatTx[t.cat] = byCatTx[t.cat]||[]).push(t); });
   const refundsByCat = {};
-  periodRefunds.forEach(r=>{ const c = categoryFor(r); (refundsByCat[c] = refundsByCat[c]||[]).push(r); });
+  nettedRefunds.forEach(r=>{ const c = categoryFor(r); (refundsByCat[c] = refundsByCat[c]||[]).push(r); });
 
   catList.forEach(([cat,sum])=>{
     const row = document.createElement('div');
     row.className='ms-legend-row ms-legend-row-clickable';
     const off = isOff(cat);
-    const back = isRefundOnly(cat);
-    const pct = off ? '' : back ? '↩' : (cleanTotal ? ((Math.abs(sum)/Math.abs(cleanTotal))*100).toFixed(1)+'%' : '0.0%');
+    const pct = off ? '' : (cleanTotal ? ((Math.abs(sum)/Math.abs(cleanTotal))*100).toFixed(1)+'%' : '0.0%');
     const expanded = !!state.expandedCats[cat];
     if(off) row.classList.add('is-off');
-    if(back) row.classList.add('is-refund');
     row.innerHTML = `<input type="checkbox" class="ms-legend-chk"${off?'':' checked'} title="${off?'Увімкнути':'Вимкнути'}: рахувати цю категорію в сумі та на діаграмі" aria-label="Рахувати категорію ${escapeHtml(cat)}">
       <span class="ms-legend-chevron">${chev(expanded)}</span>
       <span class="ms-dot" style="background:${COLORS[cat]||'#666'}"></span>
       <span class="ms-legend-icon">${escapeHtml(ICONS[cat]||'❓')}</span>
       <span class="ms-legend-cat">${escapeHtml(cat)}</span>
-      <span class="ms-legend-amt">${back?'+':''}${fmt(sum)} ${curSym()}</span>
-      <span class="ms-legend-pct" title="${off?'Не входить у суму на діаграмі':back?'Повернення за покупку з іншого періоду — не входить у суму':''}">${off?'поза сумою':pct}</span>`;
+      <span class="ms-legend-amt">${fmt(sum)} ${curSym()}</span>
+      <span class="ms-legend-pct" title="${off?'Не входить у суму на діаграмі':''}">${off?'поза сумою':pct}</span>`;
     const chk = row.querySelector('.ms-legend-chk');
     if(chk){
       chk.addEventListener('click', e=>e.stopPropagation()); // the row itself unfolds the operations
