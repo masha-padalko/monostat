@@ -2599,9 +2599,9 @@ function buildDailyBudgetPanel(all){
         <label for="dailyBudgetEndDate" title="Баланс картки ÷ ${days} дн. (до ${endDateLabel}, включно)">Розрахувати до дати · ${days} дн.</label>
         <input type="date" id="dailyBudgetEndDate" min="${today}" value="${endDate}">
       </div>
-      <div class="ms-bc-secret ms-secret-light" tabindex="0" role="button" aria-label="Показати суму" title="Наведи або натисни, щоб побачити">
-        <div class="ms-today-amt" style="font-size:24px;color:var(--gold)"><span class="ms-bc-real">${fmt(dailyBudget)} ${curSym()}</span><span class="ms-bc-mask" aria-hidden="true">8 888,88 ${curSym()}</span></div>
-        <div class="ms-hint" style="margin:0;opacity:.8"><span class="ms-bc-real">${fmtEur(dailyBudget, curCode()).trim()}</span><span class="ms-bc-mask" aria-hidden="true">(~888,88 €)</span></div>
+      <div>
+        <div class="ms-today-amt" style="font-size:24px;color:var(--gold)">${fmt(dailyBudget)} ${curSym()}</div>
+        <div class="ms-hint" style="margin:0;opacity:.8">${fmtEur(dailyBudget, curCode()).trim()}</div>
       </div>
     </div>
     ` : ''}
@@ -2613,7 +2613,6 @@ function buildDailyBudgetPanel(all){
     await storageSet('ms_jarenabled', String(state.jarEnabled));
     render();
   });
-  bindSecret(p.querySelector('.ms-bc-secret'));
   const endDateInput = p.querySelector('#dailyBudgetEndDate');
   if(endDateInput) endDateInput.addEventListener('change', async e=>{
     const selectedDate = e.target.value;
