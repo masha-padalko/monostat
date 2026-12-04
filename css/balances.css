@@ -1,9 +1,14 @@
+/* Fixel — шрифт MacPaw, лицензия SIL OFL 1.1 (fonts/OFL.txt) */
+@font-face{font-family:'Fixel';src:url('../fonts/FixelText-Regular.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap;}
+@font-face{font-family:'Fixel';src:url('../fonts/FixelText-Medium.woff2') format('woff2');font-weight:500;font-style:normal;font-display:swap;}
+@font-face{font-family:'Fixel';src:url('../fonts/FixelText-SemiBold.woff2') format('woff2');font-weight:600;font-style:normal;font-display:swap;}
+@font-face{font-family:'Fixel';src:url('../fonts/FixelText-Bold.woff2') format('woff2');font-weight:700;font-style:normal;font-display:swap;}
 /* ==========================================================================
    Мої баланси — стилі, узгоджені з палітрою MonoStat (тепла, не корпоративна).
    ========================================================================== */
 :root{
-  --font-display:'Fraunces','Georgia',serif;
-  --font-body:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif;
+  --font-display:'Fixel','Georgia',serif;
+  --font-body:'Fixel',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
   --font-mono:'IBM Plex Mono','SF Mono',Consolas,monospace;
   --bg:#F7F1E4;
   --panel:#FFFCF5;
