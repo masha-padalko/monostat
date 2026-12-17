@@ -532,8 +532,11 @@ async function loadPersisted(){
   const crn = await get('ms_catrenames');
   if(crn){ try{ catRenames = JSON.parse(crn) || {}; }catch(e){} }
   applyCatRenames();
+  // one-time slimming of a cache saved with every bank field — saved once, later loads find nothing to drop
+  let slimmed = false;
+  state.txCache = state.txCache.map(it=>{ const s = slimTx(it); if(Object.keys(s).length !== Object.keys(it).length) slimmed = true; return s; });
   // operations doubled earlier by CSV + API — only now, when every saved mark (trips too) is loaded
-  if(dropCsvDuplicates()) await persistTxCache();
+  if(dropCsvDuplicates() || slimmed) await persistTxCache();
 }
 
 async function persistOverrides(){ await storageSet('ms_overrides', JSON.stringify(state.overrides)); }
@@ -551,6 +554,17 @@ async function persistTxCache(){
   // keep this bounded — cheap safety net against unbounded growth over a year of use
   if(state.txCache.length > 20000) state.txCache = state.txCache.slice(-20000);
   await storageSet('ms_txcache', JSON.stringify(state.txCache));
+}
+// Only the fields the app reads are kept in the cache (mcc and counterName stay for categorisation).
+// operationAmount equal to amount and a zero cashback are dropped: mapRawItem and the cashback sum
+// already treat a missing value that way. Returns a new object; the bank's item is left as it is.
+const TX_CACHE_FIELDS = ['id','time','description','mcc','amount','operationAmount','currencyCode','cashbackAmount','comment','counterName','acc','notAcc'];
+function slimTx(it){
+  const o = {};
+  TX_CACHE_FIELDS.forEach(k=>{ if(it[k]!==undefined) o[k] = it[k]; });
+  if(o.operationAmount === o.amount) delete o.operationAmount;
+  if(!o.cashbackAmount) delete o.cashbackAmount;
+  return o;
 }
 // The cache holds operations of every card she has ever loaded. `acc` on an item says which
 // card it belongs to — set whenever the bank returns that operation for that card. Items cached
@@ -619,13 +633,14 @@ function mergeIntoCache(items, acc){
   let added = 0, updated = 0;
   items.forEach(it=>{
     const cached = known.get(it.id);
-    if(!cached){ if(acc) it.acc = acc; state.txCache.push(it); known.set(it.id,it); added++; return; }
+    if(!cached){ const s = slimTx(it); if(acc) s.acc = acc; state.txCache.push(s); known.set(s.id,s); added++; return; }
     if(acc && cached.acc !== acc){ cached.acc = acc; delete cached.notAcc; updated++; }
     // the comment can be added in the Monobank app after the operation was first cached
     if(it.comment && it.comment !== cached.comment){
       cached.comment = it.comment;
       updated++;
     }
+    if(it.counterName && !cached.counterName){ cached.counterName = it.counterName; updated++; }
   });
   if((added>0 || updated>0) && dropCsvDuplicates()) updated++;
   if(added>0 || updated>0) persistTxCache();
