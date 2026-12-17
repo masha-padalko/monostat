@@ -349,6 +349,9 @@ const supabaseClient = (window.supabase && SUPABASE_URL && SUPABASE_KEY)
 const LOCAL_ONLY_KEYS = new Set(['ms_token']);
 
 let authUserId = null; // set once she's logged in via Supabase Auth; every kv_store row is scoped to this
+// The start-up read from kv_store failed: what's in memory is NOT her saved data, so nothing may be
+// written to Supabase this time — a save would overwrite the real data with defaults. Reset by a reload.
+let remoteReadFailed = false;
 let authUserEmail = null;
 
 async function initAuth(){
@@ -388,18 +391,8 @@ async function requestPasswordReset(email){
 // demo.html sets window.MS_DEMO — no auth, no Supabase, no Monobank API, nothing persisted anywhere
 const IS_DEMO = !!window.MS_DEMO;
 
-async function storageGet(key){
-  if(IS_DEMO) return null;
-  if(supabaseClient && !LOCAL_ONLY_KEYS.has(key) && authUserId){
-    try{
-      const { data, error } = await supabaseClient.from('kv_store').select('value').eq('key', key).eq('user_id', authUserId).maybeSingle();
-      if(error) throw error;
-      if(data) return typeof data.value === 'string' ? data.value : JSON.stringify(data.value);
-      return null;
-    }catch(e){
-      console.warn('Supabase storageGet failed, falling back:', key, e);
-    }
-  }
+function kvToString(v){ return typeof v === 'string' ? v : JSON.stringify(v); }
+async function localGet(key){
   try{
     const r = await window.storage.get(key, false);
     return r ? r.value : null;
@@ -407,9 +400,25 @@ async function storageGet(key){
     try{ return localStorage.getItem('monostat_'+key); }catch(e2){ return null; }
   }
 }
+async function storageGet(key){
+  if(IS_DEMO) return null;
+  if(supabaseClient && !LOCAL_ONLY_KEYS.has(key) && authUserId){
+    try{
+      const { data, error } = await supabaseClient.from('kv_store').select('value').eq('key', key).eq('user_id', authUserId).maybeSingle();
+      if(error) throw error;
+      if(data) return kvToString(data.value);
+      return null;
+    }catch(e){
+      console.warn('Supabase storageGet failed, falling back:', key, e);
+    }
+  }
+  return localGet(key);
+}
 async function storageSet(key, value){
   if(IS_DEMO) return;
-  if(supabaseClient && !LOCAL_ONLY_KEYS.has(key) && authUserId){
+  if(supabaseClient && !LOCAL_ONLY_KEYS.has(key) && authUserId && remoteReadFailed){
+    console.warn('Supabase read failed at start — not saving to Supabase to avoid overwriting:', key);
+  }else if(supabaseClient && !LOCAL_ONLY_KEYS.has(key) && authUserId){
     try{
       let parsed;
       try{ parsed = JSON.parse(value); }catch(e){ parsed = value; }
@@ -428,41 +437,64 @@ async function storageSet(key, value){
   }
 }
 
+// Everything she saved, in ONE request (instead of one per key). null = no Supabase/no login
+// (local storage is used then) or the read failed (remoteReadFailed is set).
+async function loadAllRemote(){
+  if(IS_DEMO || !supabaseClient || !authUserId) return null;
+  try{
+    const { data, error } = await supabaseClient.from('kv_store').select('key,value').eq('user_id', authUserId);
+    if(error) throw error;
+    remoteReadFailed = false;
+    return new Map((data||[]).map(r=>[r.key, kvToString(r.value)]));
+  }catch(e){
+    remoteReadFailed = true;
+    console.warn('Supabase load failed — saving to Supabase is off until a reload:', e);
+    return null;
+  }
+}
+
 async function loadPersisted(){
-  const ov = await storageGet('ms_overrides'); if(ov) state.overrides = {...state.overrides, ...JSON.parse(ov)};
-  const man = await storageGet('ms_manual'); if(man) state.manual = JSON.parse(man);
-  const tok = await storageGet('ms_token'); if(tok){ state.token = tok; state.rememberToken = true; }
-  const d = await storageGet('ms_debts'); if(d) state.debts = JSON.parse(d);
-  const lk = await storageGet('ms_loankeys'); if(lk) state.loanKeys = JSON.parse(lk);
-  const uk = await storageGet('ms_usedincoming'); if(uk) state.usedIncoming = JSON.parse(uk);
-  const nt = await storageGet('ms_notes'); if(nt) state.notes = {...state.notes, ...JSON.parse(nt)};
-  const de = await storageGet('ms_dayexcluded'); if(de) state.dayExcluded = {...state.dayExcluded, ...JSON.parse(de)};
-  const ne = await storageGet('ms_notexpense'); if(ne) state.notExpense = {...state.notExpense, ...JSON.parse(ne)};
+  const remote = await loadAllRemote();
+  const usesRemote = !!(supabaseClient && authUserId);
+  const get = async key=>{
+    if(LOCAL_ONLY_KEYS.has(key)) return storageGet(key);          // the token: this browser only
+    if(remote) return remote.has(key) ? remote.get(key) : null;   // no row = nothing saved, as before
+    return usesRemote ? localGet(key) : storageGet(key);          // read failed: local fallback only, no 26 failing requests
+  };
+  const ov = await get('ms_overrides'); if(ov) state.overrides = {...state.overrides, ...JSON.parse(ov)};
+  const man = await get('ms_manual'); if(man) state.manual = JSON.parse(man);
+  const tok = await get('ms_token'); if(tok){ state.token = tok; state.rememberToken = true; }
+  const d = await get('ms_debts'); if(d) state.debts = JSON.parse(d);
+  const lk = await get('ms_loankeys'); if(lk) state.loanKeys = JSON.parse(lk);
+  const uk = await get('ms_usedincoming'); if(uk) state.usedIncoming = JSON.parse(uk);
+  const nt = await get('ms_notes'); if(nt) state.notes = {...state.notes, ...JSON.parse(nt)};
+  const de = await get('ms_dayexcluded'); if(de) state.dayExcluded = {...state.dayExcluded, ...JSON.parse(de)};
+  const ne = await get('ms_notexpense'); if(ne) state.notExpense = {...state.notExpense, ...JSON.parse(ne)};
   // (the older ms_syncedranges had no card in it — it is ignored, so each card's recent history gets re-checked once)
-  const sr = await storageGet('ms_syncedranges_acc'); if(sr) state.syncedByAcc = JSON.parse(sr) || {};
-  const sh = await storageGet('ms_share'); if(sh) state.share = JSON.parse(sh);
-  const ao = await storageGet('ms_amountoverride'); if(ao) state.amountOverride = JSON.parse(ao);
-  const tco = await storageGet('ms_txcatoverride'); if(tco) state.txCategoryOverride = {...state.txCategoryOverride, ...JSON.parse(tco)};
-  const tc = await storageGet('ms_txcache'); if(tc){ const stored = JSON.parse(tc); const known=new Set(state.txCache.map(x=>x.id)); stored.forEach(it=>{ if(!known.has(it.id)){ state.txCache.push(it); known.add(it.id); } }); }
-  const je = await storageGet('ms_jarenabled'); if(je!==null) state.jarEnabled = je==='true';
-  const dbed = await storageGet('ms_dailybudgetenddate'); if(dbed) state.dailyBudgetEndDate = dbed;
-  const tr = await storageGet('ms_trips'); if(tr) state.trips = JSON.parse(tr);
-  const to_ = await storageGet('ms_tripof'); if(to_) state.tripOf = JSON.parse(to_);
-  const cba = await storageGet('ms_cashbackanchor'); if(cba){ try{ const v = JSON.parse(cba); if(v && typeof v.amount==='number') state.cashbackAnchor = v; }catch(e){} }
-  const pr = await storageGet('ms_period'); if(pr){ try{ const v = JSON.parse(pr); if(v && v.preset) state.period = v; }catch(e){} }
-  const sa = await storageGet('ms_selectedaccount'); if(sa) state.lastAccountId = sa;
-  const cc = await storageGet('ms_customcats');
+  const sr = await get('ms_syncedranges_acc'); if(sr) state.syncedByAcc = JSON.parse(sr) || {};
+  const sh = await get('ms_share'); if(sh) state.share = JSON.parse(sh);
+  const ao = await get('ms_amountoverride'); if(ao) state.amountOverride = JSON.parse(ao);
+  const tco = await get('ms_txcatoverride'); if(tco) state.txCategoryOverride = {...state.txCategoryOverride, ...JSON.parse(tco)};
+  const tc = await get('ms_txcache'); if(tc){ const stored = JSON.parse(tc); const known=new Set(state.txCache.map(x=>x.id)); stored.forEach(it=>{ if(!known.has(it.id)){ state.txCache.push(it); known.add(it.id); } }); }
+  const je = await get('ms_jarenabled'); if(je!==null) state.jarEnabled = je==='true';
+  const dbed = await get('ms_dailybudgetenddate'); if(dbed) state.dailyBudgetEndDate = dbed;
+  const tr = await get('ms_trips'); if(tr) state.trips = JSON.parse(tr);
+  const to_ = await get('ms_tripof'); if(to_) state.tripOf = JSON.parse(to_);
+  const cba = await get('ms_cashbackanchor'); if(cba){ try{ const v = JSON.parse(cba); if(v && typeof v.amount==='number') state.cashbackAnchor = v; }catch(e){} }
+  const pr = await get('ms_period'); if(pr){ try{ const v = JSON.parse(pr); if(v && v.preset) state.period = v; }catch(e){} }
+  const sa = await get('ms_selectedaccount'); if(sa) state.lastAccountId = sa;
+  const cc = await get('ms_customcats');
   if(cc){
     const stored = JSON.parse(cc);
     stored.forEach(c=>{ if(!state.customCats.find(x=>x.name===c.name)) applyCustomCategory(c, true); });
   }
 
-  const cof = await storageGet('ms_catoff'); if(cof){ try{ state.catOff = JSON.parse(cof) || {}; }catch(e){} }
-  const cic = await storageGet('ms_caticons');
+  const cof = await get('ms_catoff'); if(cof){ try{ state.catOff = JSON.parse(cof) || {}; }catch(e){} }
+  const cic = await get('ms_caticons');
   if(cic){ try{ catIcons = JSON.parse(cic) || {}; }catch(e){} }
-  const cdl = await storageGet('ms_catdeleted');
+  const cdl = await get('ms_catdeleted');
   if(cdl){ try{ catDeleted = JSON.parse(cdl) || []; }catch(e){} }
-  const crn = await storageGet('ms_catrenames');
+  const crn = await get('ms_catrenames');
   if(crn){ try{ catRenames = JSON.parse(crn) || {}; }catch(e){} }
   applyCatRenames();
   // operations doubled earlier by CSV + API — only now, when every saved mark (trips too) is loaded
@@ -1381,6 +1413,13 @@ function render(){
   }else if(!authUserId){
     app.appendChild(authPanel());
   }else{
+    if(remoteReadFailed){
+      const warn = document.createElement('div');
+      warn.className = 'ms-demo-banner';
+      warn.setAttribute('role','alert');
+      warn.innerHTML = '<span><b>Не вдалося завантажити дані з бази.</b> Зміни зараз не зберігаються, щоб нічого не затерти. Онови сторінку.</span>';
+      app.appendChild(warn);
+    }
     if(state.step==='connect') app.appendChild(connectPanel());
     if(state.step==='accounts') app.appendChild(accountsPanel());
     if(state.step==='results'){
