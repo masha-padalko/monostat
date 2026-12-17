@@ -258,9 +258,44 @@ async function handleCategoryChange(t, newCat){
     await persistManual();
     return;
   }
-  const onlyThis = confirm(`Застосувати «${newCat}» тільки до цієї покупки (${t.desc}, ${fmt(Math.abs(t.amount))} ${curSym()})?\n\nOK — тільки ця операція.\nСкасувати — до всіх покупок у «${t.desc}» (як завжди).`);
-  if(onlyThis) setTxCategoryOverride(txKey(t), newCat);
-  else setOverride(t.desc, newCat);
+  const scope = await askCategoryScope(t, newCat);
+  if(scope === 'one') setTxCategoryOverride(txKey(t), newCat);
+  else if(scope === 'all') setOverride(t.desc, newCat);
+  else render(); // cancelled: redraw so the <select> shows the old category again
+}
+
+// Small modal instead of confirm(): native confirm buttons can't be renamed, and its
+// "Скасувати" used to mean "apply to all". Resolves 'one' | 'all' | null (Esc, backdrop, Скасувати).
+function askCategoryScope(t, newCat){
+  return new Promise(resolve=>{
+    const back = document.createElement('div');
+    back.className = 'ms-modal-back';
+    back.innerHTML = `<div class="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-modal-title">
+      <div class="ms-modal-title" id="ms-modal-title">Змінити категорію на «${escapeHtml(newCat)}»</div>
+      <div class="ms-modal-sub">${escapeHtml(t.desc)} · ${fmt(Math.abs(t.amount))} ${escapeHtml(curSym())}</div>
+      <div class="ms-modal-actions">
+        <button type="button" class="ms-btn" data-scope="one">Тільки цю покупку</button>
+        <button type="button" class="ms-btn secondary" data-scope="all">Усі покупки в «${escapeHtml(t.desc)}»</button>
+        <button type="button" class="ms-btn secondary" data-scope="">Скасувати</button>
+      </div>
+    </div>`;
+    const prevFocus = document.activeElement;
+    const close = scope=>{
+      document.removeEventListener('keydown', onKey);
+      back.remove();
+      if(prevFocus && prevFocus.focus) try{ prevFocus.focus(); }catch(e){}
+      resolve(scope || null);
+    };
+    const onKey = e=>{ if(e.key === 'Escape'){ e.preventDefault(); close(null); } };
+    back.addEventListener('click', e=>{
+      if(e.target === back) return close(null);
+      const b = e.target.closest('button[data-scope]');
+      if(b) close(b.dataset.scope);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(back);
+    back.querySelector('button[data-scope="one"]').focus();
+  });
 }
 
 

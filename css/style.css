@@ -710,3 +710,12 @@
   .ms-bc-secret:hover .ms-bc-mask,.ms-bc-secret:focus-visible .ms-bc-mask,.ms-bc-secret.is-shown .ms-bc-mask{display:none;}
   @media (hover:none){ .ms-bc-secret:hover .ms-bc-real{display:none;} .ms-bc-secret:hover .ms-bc-mask{display:inline-block;}
     .ms-bc-secret.is-shown .ms-bc-real{display:inline;} .ms-bc-secret.is-shown .ms-bc-mask{display:none;} }
+
+  /* category scope modal (only this purchase / whole merchant / cancel) */
+  .ms-modal-back{position:fixed;inset:0;z-index:1000;background:rgba(var(--shadow),.45);display:flex;align-items:center;justify-content:center;padding:16px;}
+  .ms-modal{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 50px -12px rgba(var(--shadow),.5);padding:20px;max-width:560px;width:100%;font-family:var(--font-body);}
+  .ms-modal-title{font-size:16px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;}
+  .ms-modal-sub{font-size:13px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere;}
+  .ms-modal-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;}
+  .ms-modal-actions .ms-btn{white-space:normal;text-align:center;}
+  @media (max-width:480px){ .ms-modal-actions{flex-direction:column;} .ms-modal-actions .ms-btn{width:100%;} }
