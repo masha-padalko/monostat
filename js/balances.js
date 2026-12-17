@@ -1,24 +1,107 @@
 (function () {
   'use strict';
 
-  // ---------- простий PIN-замок ----------
-  // Це НЕ справжній захист — PIN видно у коді сторінки будь-кому, хто відкриє
-  // інструменти розробника. Це просто екран-затвор від випадкового відкриття
-  // (наприклад, якщо хтось узяв телефон і випадково перейшов за посиланням).
-  const REQUIRED_PIN = '6142';
-  const pin = prompt('Введи PIN-код:');
-  if(pin !== REQUIRED_PIN){
-    document.addEventListener('DOMContentLoaded', () => {
-      document.body.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:sans-serif;color:#4A3623;background:#F7F1E4">
-          <div style="text-align:center">
-            <p style="font-size:18px;margin-bottom:8px">🔒 Невірний PIN</p>
-            <a href="javascript:location.reload()" style="color:#B8863F">Спробувати ще раз</a>
-          </div>
-        </div>`;
-    });
-    return; // stop here — nothing else in this file runs
+  // ---------- PIN-замок ----------
+  // Шторка від випадкового погляду, не справжній захист. У коді PIN немає: у kv_store
+  // лежить лише SHA-256 від "user_id:PIN" (ключ ms_balances_pin_hash). Забула PIN —
+  // видалити цей рядок у Supabase, і сторінка запропонує задати новий.
+  const SUPABASE_URL = 'https://nysfbpcmcnfzggksvtrj.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_ItiF_W39A9R-D4-vGlOH7Q_3spxqJsH';
+  const PIN_KEY = 'ms_balances_pin_hash';
+  // Same session storage as js/app.js, so the MonoStat login is picked up here.
+  const rememberLogin = (localStorage.getItem('monostat_remember_pref') !== 'false');
+  const authStorageAdapter = {
+    getItem: (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key),
+    setItem: (key, value) => { (rememberLogin ? localStorage : sessionStorage).setItem(key, value); },
+    removeItem: (key) => { localStorage.removeItem(key); sessionStorage.removeItem(key); }
+  };
+
+  async function pinHash(userId, pin){
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(userId + ':' + pin));
+    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
   }
+
+  function lockScreen(html){
+    let box = document.getElementById('pinLock');
+    if(!box){
+      box = document.createElement('div');
+      box.id = 'pinLock';
+      box.className = 'ms-lock';
+      document.body.appendChild(box);
+    }
+    box.innerHTML = `<div class="ms-panel ms-lock-card">${html}</div>`;
+    return box;
+  }
+
+  function lockMessage(text, linkHtml){
+    lockScreen(`<p class="ms-lock-title">🔒 ${text}</p>${linkHtml || ''}`);
+  }
+
+  function pinForm(isNew, userId, savedHash, client){
+    const box = lockScreen(`
+      <form class="ms-lock-form" novalidate>
+        <p class="ms-lock-title">🔒 ${isNew ? 'Створи PIN для «Баланси»' : 'Введи PIN'}</p>
+        <input type="password" inputmode="numeric" autocomplete="${isNew ? 'new-password' : 'current-password'}" id="pinInput" placeholder="PIN" aria-label="PIN">
+        ${isNew ? '<input type="password" inputmode="numeric" autocomplete="new-password" id="pinRepeat" placeholder="Ще раз" aria-label="PIN ще раз">' : ''}
+        <p class="ms-lock-error" id="pinError" role="alert"></p>
+        <button type="submit" class="ms-btn">${isNew ? 'Зберегти PIN' : 'Відкрити'}</button>
+      </form>`);
+    const form = box.querySelector('form');
+    const input = box.querySelector('#pinInput');
+    const repeat = box.querySelector('#pinRepeat');
+    const err = box.querySelector('#pinError');
+    input.focus();
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const pin = input.value.trim();
+      err.textContent = '';
+      if(isNew){
+        if(!/^\d{4,}$/.test(pin)){ err.textContent = 'Мінімум 4 цифри.'; return; }
+        if(pin !== repeat.value.trim()){ err.textContent = 'PIN не збігається.'; return; }
+      }
+      const hash = await pinHash(userId, pin);
+      if(isNew){
+        const { error } = await client.from('kv_store').upsert(
+          { key: PIN_KEY, value: hash, user_id: userId, updated_at: new Date().toISOString() },
+          { onConflict: 'key,user_id' });
+        if(error){ console.warn('PIN save failed', error); err.textContent = 'Не вдалося зберегти PIN. Спробуй ще раз.'; return; }
+        unlock(box);
+      }else if(hash === savedHash){
+        unlock(box);
+      }else{
+        err.textContent = 'Невірний PIN.';
+        input.value = '';
+        input.focus();
+      }
+    });
+  }
+
+  function unlock(box){
+    box.remove();
+    document.querySelector('.ms-root').hidden = false;
+    startPage();
+  }
+
+  async function initLock(){
+    const client = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY,
+      { auth: { storage: authStorageAdapter, persistSession: true, autoRefreshToken: true } }) : null;
+    if(!client){ lockMessage('Не вдалося перевірити PIN. Онови сторінку.'); return; }
+    const { data: { session } } = await client.auth.getSession();
+    const userId = session?.user?.id;
+    if(!userId){
+      lockMessage('Спочатку увійди в MonoStat', '<a href="index.html" class="ms-back-link">Перейти до входу →</a>');
+      return;
+    }
+    const { data, error } = await client.from('kv_store').select('value').eq('key', PIN_KEY).eq('user_id', userId).maybeSingle();
+    // A failed read must not offer "create PIN" — that would overwrite the real one.
+    if(error){ console.warn('PIN read failed', error); lockMessage('Не вдалося перевірити PIN. Онови сторінку.'); return; }
+    const saved = data && typeof data.value === 'string' ? data.value : null;
+    pinForm(!saved, userId, saved, client);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    initLock().catch(e => { console.warn('PIN lock error', e); lockMessage('Не вдалося перевірити PIN. Онови сторінку.'); });
+  });
 
   // Fallback rates are used if Monobank's public currency endpoint is unavailable
   // or does not provide a currency pair. These are approximate, not official rates.
@@ -317,7 +400,7 @@
     }, 500);
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  function startPage(){
     sources = loadSources();
     renderSources();
     loadMonobankRates().then(() => {
@@ -359,5 +442,5 @@
         console.warn('copy error', e);
       }
     });
-  });
+  }
 })();

@@ -1277,10 +1277,7 @@ async function handleConnect(){
   try{
     const info = await fetchClientInfo(state.token.trim());
     state.accounts = mapAccounts(info);
-    // default to her main card by mask; falls back to the first account if it's not found
-    const DEFAULT_PAN = '444111******0137';
-    const preferred = state.accounts.find(a=>a.pan===DEFAULT_PAN);
-    state.selectedAccount = (preferred || state.accounts[0])?.id || null;
+    state.selectedAccount = state.accounts[0]?.id || null;
     state.step = 'accounts';
     if(state.rememberToken) await storageSet('ms_token', state.token.trim());
     // The card she used last time (or the only one there is) opens right away — the card

@@ -80,3 +80,11 @@ html,body{margin:0;min-height:100%;background:var(--bg);}
 .ms-btn:disabled{opacity:.5;cursor:default;}
 .ms-btn.secondary{background:transparent;border:1px solid var(--line);color:var(--text);}
 .ms-btn:hover:not(:disabled){filter:brightness(1.05);}
+
+/* PIN-замок */
+.ms-lock{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font-family:var(--font-body);}
+.ms-lock-card{width:100%;max-width:320px;margin:0;text-align:center;}
+.ms-lock-title{font-size:17px;margin:0 0 12px;}
+.ms-lock-form{display:flex;flex-direction:column;gap:10px;}
+.ms-lock-form input{padding:10px 12px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--panel-hi);color:var(--text);font-family:var(--font-mono);text-align:center;}
+.ms-lock-error{min-height:18px;margin:0;font-size:13px;color:var(--danger);}
