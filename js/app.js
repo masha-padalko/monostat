@@ -2458,7 +2458,8 @@ const RECURRING_PAYMENTS = [
   {label:'Vodafone', icon:'vodafone', match:['vodafone'], minAmount:100},
   // rent/service charge: only the monthly payment of about 1000 ₴ (other "квартплата" sums aren't it)
   {label:'Квартплата', icon:'🏠', match:['квартплата'], minAmount:700, maxAmount:1300},
-  {label:'Claude', icon:'claude', match:['claude']},
+  // only the monthly plan (about 1000 ₴); smaller one-off Claude charges (~200 ₴) aren't it
+  {label:'Claude', icon:'claude', match:['claude'], minAmount:700},
   {label:'Google', icon:'google', match:['google']},
 ];
 function buildRecurringPaymentsPanel(){
